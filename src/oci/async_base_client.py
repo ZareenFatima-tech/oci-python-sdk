@@ -63,6 +63,29 @@ logger = logging.getLogger(__name__)
 
 USER_INFO = "Oracle-PythonSDK/{}".format(__version__)
 missing = Sentinel("Missing")
+MAX_SSE_LINE_BYTES = 16 * 1024 * 1024
+
+
+async def _iter_sse_lines(content, max_line_bytes=MAX_SSE_LINE_BYTES):
+    buffer = bytearray()
+    async for chunk in content.iter_chunked(64 * 1024):
+        buffer.extend(chunk)
+        while True:
+            newline_index = buffer.find(b"\n")
+            if newline_index == -1:
+                break
+            line = bytes(buffer[: newline_index + 1])
+            del buffer[: newline_index + 1]
+            if len(line) > max_line_bytes:
+                raise ValueError("SSE line exceeds the maximum supported size of {} bytes".format(max_line_bytes))
+            yield line
+        if len(buffer) > max_line_bytes:
+            raise ValueError("SSE line exceeds the maximum supported size of {} bytes".format(max_line_bytes))
+    if buffer:
+        if len(buffer) > max_line_bytes:
+            raise ValueError("SSE line exceeds the maximum supported size of {} bytes".format(max_line_bytes))
+        yield bytes(buffer)
+
 
 # Type variable for generic response types
 T = TypeVar('T')
@@ -1113,7 +1136,7 @@ class AsyncBaseClient:
                 self._open_stream, effective_retry, **call_kwargs
             )
         try:
-            async for line in response.content:
+            async for line in _iter_sse_lines(response.content):
                 line = line.strip()
                 if not line:
                     continue
